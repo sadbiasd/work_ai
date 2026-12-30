@@ -257,13 +257,18 @@ textarea{resize:vertical;line-height:1.6}
   html,body{height:auto;min-height:100%}
   body{display:block;overflow:auto}
   .topbar{position:sticky;top:0;z-index:30;flex-wrap:wrap}
-  .workspace{display:flex;flex-direction:column;height:auto;min-height:0;overflow:visible}
+  .workspace{display:flex;flex-direction:column;height:auto;min-height:0;overflow:visible;padding:10px 10px}
   .col{overflow:visible}
-  .panel{flex:0 0 auto}
+  .panel{flex:0 0 auto;padding:10px 12px}
   .panel.grow{overflow:visible}
   .cue-list{max-height:60vh;overflow-y:auto}
   .timeline-bar{position:sticky;bottom:0;z-index:25}
   #player{max-height:38vh}
+  /* 项目区顶部紧凑化：标题与控件同行，消除折行空白 */
+  .panel-head.compact{flex-wrap:nowrap;margin-bottom:8px;gap:8px}
+  .panel-head.compact h2{white-space:nowrap;flex:0 0 auto}
+  .panel-head.compact .row-gap{flex:1 1 auto;min-width:0;justify-content:flex-end}
+  .panel-head.compact .select{flex:1 1 auto;min-width:0;max-width:none;width:auto}
 }
 
 /* ================= 主题刷新 v2：默认浅色，可切换深色 ================= */
@@ -382,6 +387,12 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 .progress-bar{background:var(--panel-2);border-color:var(--line)}
 .progress-pct{color:var(--text-mute)}
 .file-line .icon-btn{padding:3px 8px}
+.op-result{margin:7px 0 9px;font-size:11.8px;line-height:1.6;max-height:76px;overflow-y:auto;border-radius:8px;padding:7px 9px;border:1px solid var(--line);background:var(--panel-2);color:var(--text-dim);white-space:pre-wrap;word-break:break-word;flex-shrink:0}
+.op-card.has-result > p{display:none}
+.op-result.ok{border-color:rgba(12,166,120,.32);background:rgba(12,166,120,.07)}
+.op-result.warn{border-color:rgba(217,119,6,.35);background:rgba(217,119,6,.07);color:#a15c00}
+[data-theme="dark"] .op-result.warn{color:#ffd9a6}
+.op-result.error{border-color:rgba(229,72,77,.4);background:rgba(229,72,77,.07);color:var(--danger)}
 .file-line-meta{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 
 .lg-wave{background:#6b8afd}.lg-sil{background:#cbd5e1}.lg-cue{background:rgba(79,110,247,.5)}.lg-sel{background:#4f6ef7}
@@ -396,3 +407,27 @@ input:focus,select:focus,textarea:focus{border-color:var(--accent);box-shadow:0 
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .topbar{background:var(--panel);background:color-mix(in srgb, var(--panel) 88%, transparent)}
 .timeline-bar{background:var(--panel);background:color-mix(in srgb, var(--panel) 94%, transparent)}
+
+/* 信息不越界：长文本换行、窄屏列内自适应、桌面左栏内部滚动 */
+.meta-grid{grid-template-columns:auto minmax(0,1fr)}
+.project-meta{line-height:1.55}
+.meta-grid span:last-child{min-width:0;word-break:break-word}
+.file-line > span{min-width:0;word-break:break-word}
+@media (min-width:1081px){
+  /* 桌面布局核心修复：网格行高锁定，左右栏定高；
+     固定内容面板禁止被压缩（否则文字溢出面板框），
+     超出时由所在栏内部滚动兜底 */
+  .workspace{grid-template-rows:minmax(0,1fr)}
+  .col{min-height:0}
+  .col > .panel{flex-shrink:0}
+  .col > .panel.grow{flex:1 1 auto}
+  .col-left,.col-right{overflow-y:auto;padding-right:2px}
+  .video-panel{min-height:150px}
+  .cues-panel{min-height:170px}
+  #player{max-height:42vh}
+  .video-wrap{min-height:0;flex:1 1 auto}
+  /* 收紧固定区高度，给视频预览留出空间 */
+  .project-meta{line-height:1.45}
+  .meta-grid{gap:2px 10px}
+  .dropzone{padding:12px 10px}
+}

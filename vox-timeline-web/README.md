@@ -14,13 +14,13 @@
 
 ## 浏览器端语音识别说明
 
-- 引擎：`transformers.js@3.7.5`（运行时从 `esm.sh` 加载）
-- 模型：`Xenova/whisper-tiny`（约 43MB，快）/ `Xenova/whisper-base`（约 77MB，更准），首次使用从 `hf-mirror.com` 下载并由浏览器缓存
-- WASM 运行时：`onnxruntime-web`（从 `unpkg.com` 加载）
-- 首次识别需要联网下载模型；之后由浏览器缓存加速
-- 识别结果属于**粗略文稿**，需要人工校对文本和时间轴
-- 若网络无法访问 `hf-mirror.com` / `unpkg.com` / `esm.sh`，会给出明确失败提示；此时可改用 TXT 导入 + 估算打轴
-- 低配电脑或长视频识别速度较慢；需要高精度/长音频时建议使用原 Python 本地完整版
+- 引擎：`transformers.js@3.7.5`，按顺序尝试 esm.sh → jsdelivr，自动切换
+- 模型：`Xenova/whisper-tiny`（约 43MB，快）/ `Xenova/whisper-base`（约 77MB，更准），按顺序尝试 hf-mirror.com → huggingface.co，自动切换
+- WASM 运行时：onnxruntime-web，按顺序尝试 unpkg.com → jsdelivr.net，自动切换
+- 加载前会先探测各源可用性；某个源失败时自动换下一个，错误信息会列出每个源的具体失败原因
+- 首次识别需要联网下载模型；之后由浏览器缓存（Cache API）加速，重试可续传
+- 识别结果属于**粗略文稿**，需要人工校对文本和时间轴；静音/纯音乐段会输出 `[BLANK_AUDIO]`、`[inaudible]` 等标记并自动过滤
+- 若所有源均不可达（代理/防火墙拦截 hf-mirror.com、unpkg.com、esm.sh、jsdelivr.net），会给出明确失败提示；此时可改用 TXT 导入 + 估算打轴，或使用本地 Python 完整版
 
 ## 已知边界
 

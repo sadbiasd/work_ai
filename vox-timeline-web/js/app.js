@@ -1,4 +1,4 @@
-/* VoxTimeline 纯前端 v1：界面与交互 */
+﻿/* VoxTimeline 纯前端 v1：界面与交互 */
 (function () {
   "use strict";
 
@@ -43,6 +43,8 @@
   }
 
   function setStatus(text, kind = "idle") {
+    // 错误不再在顶部显示任何红色提示：详情只在对应卡片的结果框内展示
+    if (kind === "error") return;
     $("statusChip").dataset.state = kind;
     $("statusText").textContent = text;
   }
@@ -763,8 +765,38 @@
     box.innerHTML = rows.map((r) => `<div>· ${esc(r)}</div>`).join("");
   }
 
-  // ------------------------------------------------------------ 任务包装
-  async function withBusy(title, msg, fn) {
+  // ------------------------------------------------------------ 结果框 / 任务包装
+  function setOpResult(id, kind, text) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = false;
+    el.className = "op-result" + (kind ? " " + kind : "");
+    el.textContent = text;
+    el.scrollTop = 0;
+    // 结果显示在标题与按钮之间：折叠卡片描述文字，卡片高度不变，不挤压其他区域
+    const card = el.closest(".op-card");
+    if (card) {
+      card.classList.add("has-result");
+      if (!card.dataset.desc) {
+        const desc = card.querySelector(":scope > p");
+        if (desc) {
+          card.dataset.desc = desc.textContent.trim();
+          card.title = card.dataset.desc;
+        }
+      }
+    }
+  }
+
+  function clearOpResult(id) {
+    const el = $(id);
+    if (!el) return;
+    el.hidden = true;
+    el.textContent = "";
+    const card = el.closest(".op-card");
+    if (card) card.classList.remove("has-result");
+  }
+
+  async function withBusy(title, msg, fn, errorTarget) {
     if (state.busy) { toast("当前有任务在执行中，请稍候", "warn"); return; }
     state.busy = true;
     showProgress(title, msg);
@@ -772,8 +804,9 @@
     try {
       await fn();
     } catch (e) {
-      toast(e.message || String(e), "error", 6500);
-      setStatus(`出错：${e.message || e}`, "error");
+      const m = e.message || String(e);
+      if (errorTarget) setOpResult(errorTarget, "error", "✕ " + m);
+      else toast(m, "error", 6500);
     } finally {
       state.busy = false;
       hideProgress();
@@ -784,7 +817,7 @@
   async function uploadVideo(file) {
     if (!file) return;
     if (!/\.(mp4|mov|m4v|webm|mkv|avi|ogv)$/i.test(file.name) && !/^video\//.test(file.type || "")) {
-      toast("请选择视频文件（推荐 MP4）", "error");
+      setOpResult("opResultUpload", "error", "✕ 请选择视频文件（推荐 MP4）");
       return;
     }
     if (!state.project) await ensureProject();
@@ -847,9 +880,10 @@
       $("player").dataset.vid = `${p.id}:${now}`;
       $("player").load();
       setProgress(1, "完成");
+      clearOpResult("opResultUpload");
       toast(`已载入 ${file.name}（${meta.duration.toFixed(1)}s）`, "success");
       setStatus("视频已就绪（纯前端）", "idle");
-    });
+    }, "opResultUpload");
   }
 
   async function deleteVideo() {
@@ -923,10 +957,13 @@
   }
 
   async function extractAudio() {
-    if (!state.project || !state.project.video) { toast("请先上传视频", "warn"); return; }
+    if (!state.project || !state.project.video) { setOpResult("opResultExtract", "warn", "⚠ 请先上传视频，再分析音频"); return; }
     await withBusy("分析音频", "浏览器正在解析音频并计算波形/静音…", async () => {
-      await analyzeAudioInternal(false);
-    });
+      const res = await analyzeAudioInternal(true);
+      setOpResult("opResultExtract", "ok",
+        `✓ 分析完成：音频 ${Number(res.duration).toFixed(1)} 秒 · 静音 ${res.silences.length} 段 · 语音 ${res.speech_segments.length} 段（波形 ${res.waveform.buckets} 桶，已显示在时间轴）`);
+      setStatus("音频与静音分析完成", "idle");
+    }, "opResultExtract");
   }
 
   async function ensureAudioSamples() {
@@ -952,17 +989,32 @@
   }
 
   async function transcribe() {
-    if (!state.project || !state.project.video) { toast("请先上传视频", "warn"); return; }
-    if (state.track !== "source") { toast("识别结果会写入原文轨，请先切换到原文轨", "warn"); return; }
+    if (!state.project || !state.project.video) { setOpResult("opResultAsr", "warn", "⚠ 请先上传视频，再生成粗略文稿"); return; }
+    if (state.track !== "source") { setOpResult("opResultAsr", "warn", "⚠ 识别结果会写入原文轨，请先切换到原文轨"); return; }
     if (state.cues.length) {
       const ok = await askConfirm("替换原文轨？", `当前原文轨已有 ${state.cues.length} 条字幕。浏览器端语音识别会替换这些字幕，建议先导出备份。继续吗？`, "开始识别并替换");
       if (!ok) return;
     }
     await withBusy("AI 语音识别", "准备浏览器端 Whisper 识别…", async () => {
+      const t0 = Date.now();
       const p = state.project;
       const samples = await ensureAudioSamples();
       const model = $("asrModel").value || "Xenova/whisper-tiny";
       const language = $("asrLang").value || "auto";
+
+      // 音频能量预检：音量过低时 tiny/base 都很难识别，提前告知并计入报错信息
+      let rmsDb = null;
+      try {
+        let sum = 0, n = 0;
+        for (let i = 0; i < samples.length; i += 4) { const v = samples[i]; sum += v * v; n++; }
+        rmsDb = Math.round(20 * Math.log10(Math.sqrt(sum / Math.max(1, n)) + 1e-9) * 10) / 10;
+      } catch (_) { /* ignore */ }
+      const lowVolume = rmsDb !== null && rmsDb < -35;
+      if (lowVolume) {
+        setOpResult("opResultAsr", "warn",
+          `⚠ 音频能量偏低（RMS ${rmsDb} dB，低于约 -35dB 的可靠识别下限）。仍会尝试识别，但建议先放大视频音量或换清晰音频。`);
+      }
+
       setProgress(null, "正在加载语音识别模型（首次需下载约 40–80MB，请保持网络连接）…");
       const result = await window.VTAsr.transcribe(samples, {
         model,
@@ -974,7 +1026,8 @@
       const isNonSpeech = (txt) => {
         const s = String(txt || "").trim();
         if (!s) return true;
-        if (/^\[(inaudible|music|silence|blank_audio|noise|applause|laughter)\]$/i.test(s)) return true;
+        if (/^[\[(][^[\](){}]{1,40}[\])]$/.test(s)) return true;  // 独立的 [xxx] / (xxx) 标记
+        if (/^[♪♫\s.。·，,]+$/.test(s)) return true;                  // 纯音符/标点
         if (!/[A-Za-z0-9\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(s)) return true;
         return false;
       };
@@ -1000,7 +1053,15 @@
         if (cues[i].start < cues[i - 1].end - 0.02) cues[i].start = Core.round3(cues[i - 1].end);
         if (cues[i].end <= cues[i].start) cues[i].end = Core.round3(Math.min(dur || (cues[i].start + 0.5), cues[i].start + 0.5));
       }
-      if (!cues.length) throw new Error("未识别到有效语音文本：可能是静音、音量过低或语言设置不匹配，请尝试切换语言或模型后重试");
+      if (!cues.length) {
+        const raw = String(result.text || "").trim();
+        const rawShow = raw ? raw.slice(0, 160) + (raw.length > 160 ? "…" : "") : "（空）";
+        const volPart = rmsDb !== null ? `音频 RMS ${rmsDb} dB${lowVolume ? "（偏低）" : ""}` : "音频能量未知";
+        const cause = lowVolume
+          ? `最可能原因：音量过低，模型听不清。建议先放大视频音量（或用剪辑工具提升音量）后重试`
+          : `模型听到了内容但无法转成可靠文字。可能原因：背景噪声大/语速快/非清晰人声，或语言不匹配`;
+        throw new Error(`未识别到有效语音文本（${volPart}；模型原始输出：「${rawShow}」）。${cause}；也可切换 base 模型或手动指定语言后重试`);
+      }
       p.source_cues = cues;
       p.source_meta = { filename: "语音识别结果", kind: "asr", has_times: true, count: cues.length, imported_at: Date.now() / 1000 };
       p.analysis = p.analysis || {};
@@ -1008,9 +1069,12 @@
       await persistProject();
       applyProject(p);
       setProgress(1, "完成");
-      toast(`语音识别完成，共 ${cues.length} 段。结果为粗略文稿，请逐条校对文本与时间轴。`, "success", 6500);
+      const elapsed = Math.round((Date.now() - t0) / 1000);
+      setOpResult("opResultAsr", "ok",
+        `✓ 识别完成，共 ${cues.length} 段（模型 ${model.split("/").pop()}，${language === "auto" ? "自动语言" : language}，用时 ${elapsed} 秒${rmsDb !== null ? "，音频 RMS " + rmsDb + " dB" : ""}）。` +
+        `结果已写入原文轨，为粗略文稿，请逐条校对文本与时间轴后再导出。`);
       setStatus("语音识别完成（待校对）", "warn");
-    });
+    }, "opResultAsr");
   }
 
   // ------------------------------------------------------------ 文稿导入
@@ -1022,13 +1086,20 @@
       const raw = new Uint8Array(await file.arrayBuffer());
       const decoded = Core.decodeBytes(raw);
       const parsed = Core.parseTextFile(decoded.text, file.name, 60);
+      if (!parsed.cues.length) {
+        setProgress(1, "完成");
+        setOpResult("opResultImport", "error", `✕ 未能从 ${file.name} 中解析出任何句子：文件可能是空的，或只有空白/标点。请检查文件内容`);
+        setStatus("导入失败", "error");
+        return;
+      }
       await applyImportedCues(parsed.cues, parsed.kind, "replace", file.name, decoded.encoding);
       setProgress(1, "完成");
-      const p = state.project;
       const n = parsed.cues.length;
-      toast(`已导入 ${n} 条（${parsed.kind.toUpperCase()}，编码 ${decoded.encoding}）` + (parsed.kind !== "txt" ? "；已保留时间码" : "；无时间码，可执行辅助打轴"), "success");
+      setOpResult("opResultImport", "ok",
+        `✓ 已导入 ${n} 条到${trackLabel()}（${parsed.kind.toUpperCase()}，编码 ${decoded.encoding}）` +
+        (parsed.kind !== "txt" ? "；已保留时间码" : "；无时间码，可在「辅助自动打轴」生成时间轴"));
       setStatus("文稿已导入", "idle");
-    });
+    }, "opResultImport");
   }
 
   async function applyImportedCues(cues, kind, mode, filename, encoding) {
@@ -1063,20 +1134,26 @@
     if (!state.project) await ensureProject();
     await withBusy("导入文本", "正在解析并分句…", async () => {
       const parsed = Core.parseTextFile(text, "粘贴文本.txt", maxLen);
+      if (!parsed.cues.length) {
+        setProgress(1, "完成");
+        setOpResult("opResultImport", "error", "✕ 未能从粘贴内容中解析出任何句子：请检查内容是否只有空白或标点");
+        setStatus("导入失败", "error");
+        return;
+      }
       await applyImportedCues(parsed.cues, parsed.kind, mode, "粘贴文本.txt", "utf-8");
       $("modalPaste").hidden = true;
       $("pasteArea").value = "";
       setProgress(1, "完成");
-      toast(`已导入 ${parsed.cues.length} 条到${trackLabel()}`, "success");
+      setOpResult("opResultImport", "ok", `✓ 已导入 ${parsed.cues.length} 条到${trackLabel()}（${parsed.kind.toUpperCase()}）`);
       setStatus("文本已导入", "idle");
-    });
+    }, "opResultImport");
   }
 
   // ------------------------------------------------------------ 估算打轴
   async function estimateTimeline() {
-    if (!state.project || !state.project.video) { toast("请先上传视频", "warn"); return; }
-    if (state.track !== "source") { toast("辅助打轴作用于原文轨，请切换到原文轨", "warn"); return; }
-    if (!state.cues.length) { toast("原文轨为空：请先导入 TXT / SRT / VTT 文稿", "warn"); return; }
+    if (!state.project || !state.project.video) { setOpResult("opResultEstimate", "warn", "⚠ 请先上传视频，再生成估算时间轴"); return; }
+    if (state.track !== "source") { setOpResult("opResultEstimate", "warn", "⚠ 辅助打轴作用于原文轨，请先切换到原文轨"); return; }
+    if (!state.cues.length) { setOpResult("opResultEstimate", "warn", "⚠ 原文轨为空：请先导入 TXT / SRT / VTT 文稿"); return; }
     await withBusy("生成估算时间轴", "按静音区间与文本长度估算…", async () => {
       const p = state.project;
       const analysis = p.analysis || {};
@@ -1101,9 +1178,12 @@
       applyProject(p);
       setProgress(1, "完成");
       const m = { one_to_one: "静音分段一对一估算", proportional: "按文本长度比例估算" }[result.method] || result.method;
-      toast(`已生成估算时间轴（${m}）。结果已标记「估算 / 待校对」，请逐条校对后再导出。`, "warn", 6500);
+      const first = result.cues[0], last = result.cues[result.cues.length - 1];
+      setOpResult("opResultEstimate", "warn",
+        `✓ 已生成 ${result.cues.length} 条估算时间轴（${m}，范围 ${fmtShort(first.start)}–${fmtShort(last.end)}）。` +
+        `结果已标记「估算 / 待校对」，请逐条校对后再导出。`);
       setStatus("已生成估算时间轴（待校对）", "warn");
-    });
+    }, "opResultEstimate");
   }
 
   // ------------------------------------------------------------ 译文匹配
@@ -1142,9 +1222,10 @@
       setProgress(1, "完成");
       const review = res.cues.filter((c) => c.needs_review).length;
       const msg = hasTimes ? "原文已有时间轴，已按时段映射生成译文字幕时间轴" : "原文尚无时间轴：仅完成句段匹配，译文时间需待原文打轴后重新匹配";
-      toast(`${msg}。共 ${matched} 组，${review} 条待校对`, hasTimes ? "success" : "warn", 6000);
+      setOpResult("opResultAlign", "ok",
+        `✓ ${msg}。共 ${matched} 组，${review} 条待校对。` + (res.same_lang ? "" : "跨语言匹配按长度比+句段顺序+锚点进行，请重点校对。"));
       setStatus("译文匹配完成", "idle");
-    });
+    }, "opResultAlign");
   }
 
   // ------------------------------------------------------------ 字幕操作

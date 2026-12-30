@@ -36,7 +36,7 @@
   <!-- 左栏：项目 + 视频 -->
   <section class="col col-left">
     <div class="panel">
-      <div class="panel-head">
+      <div class="panel-head compact">
         <h2>项目</h2>
         <div class="row-gap">
           <select id="projectSelect" class="select" aria-label="选择项目"></select>
@@ -59,6 +59,7 @@
         <div class="dz-sub">文件只在当前浏览器内处理，不会上传到服务器</div>
       </div>
       <div class="file-line" id="videoFileLine" hidden></div>
+      <div class="op-result" id="opResultUpload" hidden></div>
     </div>
 
     <div class="panel grow video-panel">
@@ -93,12 +94,14 @@
       <div class="op-grid">
         <div class="op-card">
           <h3>分析音频 &amp; 静音</h3>
+          <div class="op-result" id="opResultExtract" hidden></div>
           <p>用浏览器 Web Audio 解码音频，计算波形与静音区间，用于辅助打轴（无需 FFmpeg）。</p>
           <button class="btn primary" id="btnExtract">分析音频 &amp; 静音</button>
         </div>
 
         <div class="op-card">
           <h3>导入文稿</h3>
+          <div class="op-result" id="opResultImport" hidden></div>
           <p>支持 TXT / SRT / VTT，自动识别编码与格式；已有时间码会被保留。</p>
           <div class="row-gap wrap">
             <input type="file" id="textInput" accept=".txt,.srt,.vtt,.text,.md" hidden />
@@ -110,12 +113,14 @@
 
         <div class="op-card">
           <h3>辅助自动打轴</h3>
+          <div class="op-result" id="opResultEstimate" hidden></div>
           <p>适用于没有时间码的 TXT：按静音区间与文本长度估算时间轴，结果标记为「估算，待校对」。</p>
           <button class="btn primary" id="btnEstimate">生成估算时间轴</button>
         </div>
 
         <div class="op-card">
           <h3>AI 语音识别 <span class="tag ok">浏览器端</span></h3>
+          <div class="op-result" id="opResultAsr" hidden></div>
           <p>浏览器内运行 Whisper 生成粗略文稿与时间码。首次需下载约 40–80MB 模型，之后会缓存；结果请人工校对。</p>
           <div class="row-gap wrap">
             <select id="asrModel" class="select small" aria-label="识别模型">
@@ -143,6 +148,7 @@
           <button class="btn" id="btnAlign">按原文时间轴匹配译文</button>
           <span class="hint" id="alignHint">译文轨为空时先导入译文稿</span>
         </div>
+        <div class="op-result" id="opResultAlign" hidden></div>
         <div id="alignReport" class="report" hidden></div>
       </div>
     </div>
