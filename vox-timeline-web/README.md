@@ -8,6 +8,7 @@
 - 不需要 FFmpeg、Python 或服务器
 - 支持浏览器端 AI 语音识别（transformers.js + Whisper tiny/base）
 - 支持新建/删除项目、删除视频、字幕编辑、SRT/VTT 导出
+- 内置「示例项目」一键加载：字幕、译文映射、波形与时间轴演示数据，方便快速展示
 - 浅色主题默认，可一键切换深色主题
 - 项目与字幕保存在当前浏览器 IndexedDB；支持项目 JSON 导出/导入备份
 - 可直接部署到 GitHub Pages（相对路径 + `.nojekyll`）

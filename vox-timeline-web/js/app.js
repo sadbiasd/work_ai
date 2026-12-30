@@ -174,6 +174,99 @@
     return p;
   }
 
+  // ------------------------------------------------------------ 内置示例项目
+  function buildDemoData() {
+    const dur = 36;
+    const speech = [[1.2, 5.0], [5.6, 10.4], [11.0, 16.8], [17.5, 23.0], [23.6, 29.5], [30.2, 34.8]];
+    const silences = [];
+    let cursor = 0;
+    for (const [a, b] of speech) {
+      if (a > cursor) silences.push({ start: Core.round3(cursor), end: Core.round3(a) });
+      cursor = b;
+    }
+    if (cursor < dur) silences.push({ start: Core.round3(cursor), end: dur });
+    const rand = (i) => { const x = Math.sin(i * 12.9898) * 43758.5453; return x - Math.floor(x); };
+    const peaks = [];
+    const buckets = 800;
+    for (let i = 0; i < buckets; i++) {
+      const t = (i / buckets) * dur;
+      const inSpeech = speech.some(([a, b]) => t >= a && t <= b);
+      peaks.push(inSpeech
+        ? Math.round((0.45 + rand(i) * 0.5) * 1000) / 1000
+        : Math.round((0.02 + rand(i) * 0.06) * 1000) / 1000);
+    }
+    const srcTexts = [
+      "欢迎使用 VoxTimeline 字幕自动打轴工作台。",
+      "上传视频后，浏览器会在本地完成音频与静音分析。",
+      "导入原文与译文文稿，即可自动估算时间轴并逐句映射。",
+      "也可以点击「生成粗略文稿」，用浏览器端语音识别直接生成字幕。",
+      "校对完成后，一键导出 SRT 或 VTT 字幕文件。",
+      "视频全程不上传云端，所有处理都在你的浏览器内完成。",
+    ];
+    const enTexts = [
+      "Welcome to VoxTimeline, the subtitle timing workbench.",
+      "Upload a video and the browser analyzes audio and silence locally.",
+      "Import source and translation texts to estimate the timeline automatically.",
+      "Or draft subtitles directly with in-browser speech recognition.",
+      "After proofreading, export subtitles as SRT or VTT in one click.",
+      "Your video never leaves the browser - all processing is local.",
+    ];
+    const source_cues = speech.map(([a, b], i) => Core.makeCue({
+      start: a, end: b, text: srcTexts[i], source: "manual", confidence: 1,
+      needs_review: false, note: "内置演示数据",
+    }));
+    const translation_cues = speech.map(([a, b], i) => Core.makeCue({
+      start: a, end: b, text: enTexts[i], source: "translated", confidence: 0.95,
+      needs_review: false, note: "由原文时间映射（示例）",
+    }));
+    const align_report = {
+      groups: speech.map((_, i) => ({ source_indexes: [i], target_indexes: [i], confidence: 0.95, status: "matched" })),
+      ratio: 0.92, same_lang: false, cost: 1.24,
+      source_count: 6, target_count: 6, has_times: true,
+      matched: 6, orphan: 0, untranslated_blocks: 0,
+    };
+    return {
+      source_cues,
+      translation_cues,
+      analysis: {
+        silences,
+        speech_segments: speech.map(([a, b]) => [a, b]),
+        waveform: { peaks, buckets, duration: dur },
+        timeline_method: "demo",
+      },
+      align_report,
+      duration: dur,
+    };
+  }
+
+  async function loadDemoProject() {
+    try {
+      const list = await Store.listProjects();
+      const existing = list.find((p) => p.demo);
+      let p;
+      if (existing) {
+        p = await loadProject(existing.id);
+        toast("已切换到示例项目（内置演示数据）", "success");
+      } else {
+        p = newProjectObject("示例项目 · 内置演示");
+        p.demo = true;
+        const demo = buildDemoData();
+        p.source_cues = demo.source_cues;
+        p.translation_cues = demo.translation_cues;
+        p.analysis = demo.analysis;
+        p.source_meta = { filename: "示例文稿（内置）.txt", kind: "txt", has_times: true, count: demo.source_cues.length };
+        p.translation_meta = { filename: "示例译文（内置）.txt", kind: "txt", has_times: true, count: demo.translation_cues.length };
+        p.align_report = demo.align_report;
+        await Store.saveProject(p);
+        await loadProject(p.id);
+        toast("已加载示例项目：字幕、波形与时间轴为内置演示数据；上传自己的视频可体验完整流程", "success", 7500);
+      }
+      await refreshProjects(state.projectId);
+    } catch (e) {
+      toast(`加载示例失败：${e.message || e}`, "error", 6000);
+    }
+  }
+
   async function loadProject(pid) {
     const p = await Store.getProject(pid);
     if (!p) throw new Error("项目不存在");
@@ -277,6 +370,7 @@
 
   function timelineLabel(m) {
     return {
+      demo: "示例数据（内置演示）",
       asr: "AI 语音识别 · 浏览器端（待校对）",
       estimate: "估算时间轴（待校对）",
       imported_subtitle: "导入字幕自带",
@@ -1471,6 +1565,7 @@
     $("btnExtract").addEventListener("click", extractAudio);
     $("btnTranscribe").addEventListener("click", transcribe);
     $("btnDeleteProject").addEventListener("click", deleteProject);
+    $("btnLoadDemo").addEventListener("click", loadDemoProject);
     $("videoFileLine").addEventListener("click", (e) => {
       if (e.target.closest("[data-video-act='delete']")) deleteVideo();
     });
