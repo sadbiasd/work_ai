@@ -1082,6 +1082,12 @@
     return samples;
   }
 
+  function rmsDbOf(samples, step = 4) {
+    let sum = 0, n = 0;
+    for (let i = 0; i < samples.length; i += step) { const v = samples[i]; sum += v * v; n++; }
+    return Math.round(20 * Math.log10(Math.sqrt(sum / Math.max(1, n)) + 1e-9) * 10) / 10;
+  }
+
   async function transcribe() {
     if (!state.project || !state.project.video) { setOpResult("opResultAsr", "warn", "⚠ 请先上传视频，再生成粗略文稿"); return; }
     if (state.track !== "source") { setOpResult("opResultAsr", "warn", "⚠ 识别结果会写入原文轨，请先切换到原文轨"); return; }
@@ -1092,21 +1098,21 @@
     await withBusy("AI 语音识别", "准备浏览器端 Whisper 识别…", async () => {
       const t0 = Date.now();
       const p = state.project;
-      const samples = await ensureAudioSamples();
+      let samples = await ensureAudioSamples();
       const model = $("asrModel").value || "Xenova/whisper-tiny";
-      const language = $("asrLang").value || "auto";
+      const language = $("asrLang").value || "zh";
 
-      // 音频能量预检：音量过低时 tiny/base 都很难识别，提前告知并计入报错信息
-      let rmsDb = null;
-      try {
-        let sum = 0, n = 0;
-        for (let i = 0; i < samples.length; i += 4) { const v = samples[i]; sum += v * v; n++; }
-        rmsDb = Math.round(20 * Math.log10(Math.sqrt(sum / Math.max(1, n)) + 1e-9) * 10) / 10;
-      } catch (_) { /* ignore */ }
-      const lowVolume = rmsDb !== null && rmsDb < -35;
-      if (lowVolume) {
+      // 音量预检 + 自动增益归一化：低音量音频先放大到可靠电平，再送识别
+      const origRms = rmsDbOf(samples);
+      let gainDb = 0;
+      if (origRms < -30 && origRms > -65) {
+        gainDb = Math.min(28, -20 - origRms);
+        const g = Math.pow(10, gainDb / 20);
+        const norm = new Float32Array(samples.length);
+        for (let i = 0; i < samples.length; i++) norm[i] = Math.max(-1, Math.min(1, samples[i] * g));
+        samples = norm;
         setOpResult("opResultAsr", "warn",
-          `⚠ 音频能量偏低（RMS ${rmsDb} dB，低于约 -35dB 的可靠识别下限）。仍会尝试识别，但建议先放大视频音量或换清晰音频。`);
+          `ℹ 音量偏低（RMS ${origRms} dB），已自动增益 +${gainDb.toFixed(1)} dB 后识别（归一化后 RMS ${rmsDbOf(samples)} dB）`);
       }
 
       setProgress(null, "正在加载语音识别模型（首次需下载约 40–80MB，请保持网络连接）…");
@@ -1117,11 +1123,13 @@
       });
       setProgress(null, "正在整理识别结果…");
       const dur = state.duration || (samples.length / 16000) || 0;
+      const HALLUCINATION_RE = /^(thank you (for (watching|subscribing)|so much)|please subscribe|like and subscribe|bye[- ]?bye|see you (next|in the next) (video|time)|amara\.?org|subtitles? by\b)[\s!.,。！]*$/i;
       const isNonSpeech = (txt) => {
         const s = String(txt || "").trim();
         if (!s) return true;
         if (/^[\[(][^[\](){}]{1,40}[\])]$/.test(s)) return true;  // 独立的 [xxx] / (xxx) 标记
         if (/^[♪♫\s.。·，,]+$/.test(s)) return true;                  // 纯音符/标点
+        if (HALLUCINATION_RE.test(s)) return true;                       // Whisper 常见幻觉短语
         if (!/[A-Za-z0-9\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]/.test(s)) return true;
         return false;
       };
@@ -1143,6 +1151,8 @@
         cues = [Core.makeCue({ start: 0, end: Core.round3(Math.max(0.5, dur || 1)), text: result.text.trim(), source: "asr", confidence: 0.5, needs_review: true, note: "浏览器端 Whisper 识别（粗略文稿，请校对）" })];
       }
       cues.sort((x, y) => (x.start - y.start) || (x.end - y.end));
+      // 幻觉循环去重：相邻重复文本只保留一条
+      cues = cues.filter((c, i) => i === 0 || c.text !== cues[i - 1].text);
       for (let i = 1; i < cues.length; i++) {
         if (cues[i].start < cues[i - 1].end - 0.02) cues[i].start = Core.round3(cues[i - 1].end);
         if (cues[i].end <= cues[i].start) cues[i].end = Core.round3(Math.min(dur || (cues[i].start + 0.5), cues[i].start + 0.5));
@@ -1150,9 +1160,9 @@
       if (!cues.length) {
         const raw = String(result.text || "").trim();
         const rawShow = raw ? raw.slice(0, 160) + (raw.length > 160 ? "…" : "") : "（空）";
-        const volPart = rmsDb !== null ? `音频 RMS ${rmsDb} dB${lowVolume ? "（偏低）" : ""}` : "音频能量未知";
-        const cause = lowVolume
-          ? `最可能原因：音量过低，模型听不清。建议先放大视频音量（或用剪辑工具提升音量）后重试`
+        const volPart = `音频 RMS ${origRms} dB${gainDb ? "，已自动增益 +" + gainDb.toFixed(1) + " dB" : ""}`;
+        const cause = origRms < -30
+          ? "最可能原因：音量过低，模型听不清。建议先放大视频音量（或用剪辑工具提升音量）后重试"
           : `模型听到了内容但无法转成可靠文字。可能原因：背景噪声大/语速快/非清晰人声，或语言不匹配`;
         throw new Error(`未识别到有效语音文本（${volPart}；模型原始输出：「${rawShow}」）。${cause}；也可切换 base 模型或手动指定语言后重试`);
       }
@@ -1165,7 +1175,7 @@
       setProgress(1, "完成");
       const elapsed = Math.round((Date.now() - t0) / 1000);
       setOpResult("opResultAsr", "ok",
-        `✓ 识别完成，共 ${cues.length} 段（模型 ${model.split("/").pop()}，${language === "auto" ? "自动语言" : language}，用时 ${elapsed} 秒${rmsDb !== null ? "，音频 RMS " + rmsDb + " dB" : ""}）。` +
+        `✓ 识别完成，共 ${cues.length} 段（模型 ${model.split("/").pop()}，${language === "auto" ? "自动语言" : language}，用时 ${elapsed} 秒${origRms < -30 ? "；原音频 RMS " + origRms + " dB 已自动增益 +" + gainDb.toFixed(1) + " dB" : ""}）。` +
         `结果已写入原文轨，为粗略文稿，请逐条校对文本与时间轴后再导出。`);
       setStatus("语音识别完成（待校对）", "warn");
     }, "opResultAsr");
