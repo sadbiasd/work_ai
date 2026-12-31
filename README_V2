@@ -1,0 +1,281 @@
+# HydroMet QC Kit
+
+面向水文学、气象学、气候学及遥感/GIS 研究的数据质量控制工具包（**第二轮，版本 0.2.0**）。
+
+HydroMet QC Kit 是一个**独立、可扩展、可被其他 Python 程序或智能体调用**的 QC 核心：读取科研数据、识别结构与元数据、判断规则适用性、执行检查、定位异常并输出结构化报告。它不依赖外部 API、在线服务或大语言模型，也不包含对话式 Agent 或 Web 前端。
+
+> **v0.2.0 定位**：在保留第一轮全部能力与 94 项原有测试的基础上，修复物理范围严重程度、时间规则重复报警、源文件 mtime 完整性与 CLI 退出码；新增可实际运行的统计 QC、站点空间一致性、格点空间一致性、多变量一致性规则（共 **33 条已注册规则**：26 条默认启用 + 7 条默认停用、需显式配置启用的高级规则）。所有统计/空间/一致性异常均为 **warning 级人工核查提示**，不允许配置为 `error`，且不自动修改数据。
+
+## 核心原则
+
+| 原则 | 在本工具中的体现 |
+|---|---|
+| 原始数据只读 | 读取器只读打开文件；执行前后计算 SHA-256、大小并记录/比较 `mtime_ns`，任一变化即 `source_modified=true`，`integrity` 中记录三项比较与 `changed_fields`。只读访问不能阻止其他进程修改文件，工具只检测观察到的变化。不修改、不删除、不插补、不重排任何记录。 |
+| 异常不等于错误 | 规则执行状态（`passed`/`failed`/`skipped`/`error`）与异常严重程度（`error`/`warning`/`info`）分离。降水/温度/湿度范围超阈值为 `warning`（用户阈值是 QC 筛选阈值，不是绝对物理边界）；负降水、越界经纬度、Tmax<Tmin 保留 `error`；统计/空间/多变量一致性规则默认且只能为 `warning`（或 `info`）。 |
+| 先确认语义，再检查 | 变量语义、单位、缺测编码、时间轴、坐标单位先登记并带来源（`file_metadata` / `user_config` / `inferred` / `unknown`）；推断值不能直接用于物理/空间/多变量检查，相关目标保持 `pending_confirmation`。 |
+| 不编造未知信息 | 未知项写 `unknown` / `null` 并进入 `pending_confirmation`；未确认项不会阻塞其他不依赖它的检查。 |
+| 阈值可配置且记录来源 | 物理范围阈值必须在 `physical_ranges` 提供 `value`、`unit`、`source`；站点邻域最大距离必须显式配置（不设 50 km 通用默认）；变化率阈值必须显式配置 `max_rate`、`rate_unit`、`source`；统计默认参数只是检测参数。示例配置中的阈值与来源均为**演示占位**。 |
+| 不适用不能算通过 | 未执行规则标记 `skipped` 并给出 `not_applicable` / `pending_confirmation` / `insufficient_data` / `unsupported` 及原因，不计入 `passed`。 |
+| 检查与修复分离 | 本版本只检查与报告；不提供自动修复、插值、平滑、替换或变量交换。 |
+| 可追溯 | 每条 finding 带 `rule_id`、`finding_id`、变量、时间、表行号或格点索引/经纬度、原始值、单位、原因、建议与 `details`；规则结果带参数、阈值及来源、耗时、跳过目标。 |
+
+## 目录结构
+
+```text
+hydromet-qc-kit/
+├── hydromet_qc/                 # 库源码
+│   ├── api.py                   # 公开 Python API: run_qc / inspect_metadata
+│   ├── cli.py / __main__.py     # CLI: hydromet-qc / python -m hydromet_qc
+│   ├── core/                    # 模型、配置、元数据、注册表、引擎、数据集、缺测/单位分析
+│   ├── readers/                 # CSV、TSV、Excel、NetCDF 读取器（+ 预留格式提示）
+│   ├── rules/
+│   │   ├── structure.py / time.py / missing.py / physical.py   # 第一轮四类规则（26 条默认启用）
+│   │   ├── statistical.py       # IQR/MAD、ROLLING_MAD_OUTLIER、CONSTANT_VALUE_RUN、RATE_OF_CHANGE
+│   │   ├── spatial_site.py      # SITE_NEIGHBOR_CONSISTENCY（仅站点表格）
+│   │   ├── spatial_grid.py      # GRID_SPATIAL_CONSISTENCY（仅规则经纬度格点 NetCDF）
+│   │   ├── consistency.py       # MULTIVARIATE_CONSISTENCY（显式配置的物理/数学关系）
+│   │   ├── series_utils.py / common.py
+│   │   └── planned.py           # 兼容保留；RULES 为空（原占位规则均已实现）
+│   ├── reporting/               # JSON 报告与终端摘要、分析影响
+│   └── utils/                   # 单位换算（含风速/温差）、时间频率解析、JSON 安全转换
+├── tests/                       # pytest 自动化测试（合成小样本）
+├── examples/
+│   ├── generate_test_data.py    # 生成 20 个合成示例数据文件
+│   ├── run_example.py           # 一键运行全部 20 个示例、校验退出码/命中规则并写出报告
+│   ├── sample_config.json       # 逐小时站点表
+│   ├── excel_config.json        # Excel 多工作表选择
+│   ├── daily_table_config.json  # 逐日温度 K 与 Tmax/Tmin
+│   ├── grid_config.json         # NetCDF 逐日格点（第一轮）
+│   ├── statistical_config.json  # v0.2.0 统计 QC（演示参数/阈值）
+│   ├── site_spatial_config.json # v0.2.0 站点邻域（演示 max_distance_km=80）
+│   ├── grid_spatial_config.json # v0.2.0 格点空间（演示参数）
+│   ├── multivariate_config.json # v0.2.0 多变量一致（显式变量映射与容差）
+│   ├── data/                    # 生成的合成示例数据
+│   └── reports/                 # 示例 JSON 报告与终端摘要
+├── docs/
+│   ├── ARCHITECTURE.md          # 架构、数据模型、读取器与扩展机制
+│   ├── QC_RULES.md              # 33 条已注册规则的完整说明（含 7 条 v0.2.0 新规则）
+│   └── USER_GUIDE.md            # 安装、配置、API、CLI、报告字段、限制与排错
+├── pyproject.toml
+└── README.md
+```
+
+## 安装
+
+要求 Python ≥ 3.10。核心依赖：`numpy`、`pandas`、`xarray`、`openpyxl`、`netCDF4`；测试依赖 `pytest`。`dask` 是可选能力，本版本所有功能不依赖 Dask，也不联网、不调用外部 AI 服务。
+
+```bat
+py -m venv .venv
+.venv\Scripts\activate
+python -m pip install -e ".[dev]"
+```
+
+Linux / macOS：
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e ".[dev]"
+```
+
+安装后可使用 `hydromet-qc` 入口；不安装也可在项目根目录通过 `python -m hydromet_qc` 运行（需已具备上述依赖）。
+
+## 快速开始
+
+### 1. Python API
+
+```python
+from hydromet_qc import run_qc, inspect_metadata, render_terminal_summary
+
+report = run_qc(
+    file_path="examples/data/statistical_demo.csv",
+    config="examples/statistical_config.json",
+)
+print(report.summary)                         # 规则状态统计与异常严重程度统计
+print(len(report.findings), report.findings[0].rule_id)
+report.save("reports/statistical_report.json")
+
+meta = inspect_metadata("examples/data/statistical_demo.csv", "examples/statistical_config.json")
+print(meta["time"], meta["field_sources"])
+```
+
+- `run_qc` 返回 `QCReport`：`summary`、`findings`、`pending_confirmation`、`integrity`、`rule_results` 等；`to_dict()/to_json()/save()` 导出稳定严格 JSON。
+- 也可传 `config` 为 `dict`、`RunConfig` 或 `None`；`output_path=` 可在执行后直接保存报告。
+- 输入/配置/格式错误抛出 `InputFileError` / `ConfigError` / `UnsupportedFormatError`，不会修改源文件；规则运行期异常被隔离为 `status="error"` 并计入 `rule_errors`。
+
+### 2. 命令行 CLI
+
+```bat
+python -m hydromet_qc inspect examples\data\statistical_demo.csv ^
+    --config examples\statistical_config.json ^
+    --output examples\reports\statistical_demo_report.json
+```
+
+安装后可用 `hydromet-qc` 替代 `python -m hydromet_qc`。
+
+其他子命令：
+
+```bat
+python -m hydromet_qc metadata examples\data\statistical_demo.csv --config examples\statistical_config.json
+python -m hydromet_qc rules --category statistical
+python -m hydromet_qc rules --json
+python -m hydromet_qc formats --json
+python -m hydromet_qc --version
+```
+
+`inspect` 常用选项：`-c/--config`、`-o/--output`、`--metadata-output`、`-q/--quiet`、`-v/--verbose`。
+
+**退出码**（`inspect`，v0.2.0 新规范）：
+
+| 退出码 | 含义 |
+|---|---|
+| `0` | 检查完整，无 `error`/`warning` finding、无规则执行错误；允许 `not_applicable` 与默认停用规则。`info` finding 不影响本码。 |
+| `1` | 无 `error` finding、无规则执行错误，但存在至少一条 `warning` finding，或存在实际启用但未完成的检查（`pending_confirmation`、`unsupported`、`insufficient_data`）。 |
+| `2` | 存在至少一条 `error` finding，或某条规则执行异常（`rule_errors > 0`）。 |
+| `3` | 文件、配置、CLI 调用、未支持格式或报告生成失败（stderr 友好中文错误，不输出 traceback）。 |
+
+> 说明：默认停用（default_disabled）规则与 `not_applicable` 不属于未完成检查，不影响退出码；实际启用但无法完成的检查才影响（→1）。
+
+### 3. 运行完整示例
+
+```bat
+python examples\generate_test_data.py
+python examples\run_example.py
+```
+
+`run_example.py` 重新生成 `examples/data/` 的 **20 个合成数据文件**，对全部 20 个场景调用 `run_qc` 并写出 JSON 报告，逐项校验退出码与命中规则，并通过子进程实际调用一次 CLI。示例阈值/参数/来源均为**演示占位**，实际使用前必须替换为经确认的阈值及来源。
+
+| 场景 | 数据 | 退出码 | 预期发现异常的规则 |
+|---|---|---|---|
+| 正常逐小时 CSV / GBK CSV / TSV | `clean_hourly*.csv/.tsv` | 0 | 无 |
+| 合理极端降水（250 mm/h） | `extreme_precip.csv` | 0 | 无（极端不等于错误） |
+| 负降水 + 特殊缺测编码 -9999 | `negative_precip.csv` | 2 | `NEGATIVE_PRECIPITATION`, `MISSING_USER_CODES` |
+| 缺测（NaN / -9999 / 连续段） | `missing_precip.csv` | 1 | `MISSING_NAN`, `MISSING_USER_CODES`, `MISSING_CONSECUTIVE` |
+| 重复时间 / 乱序 / 时间缺口 | `duplicate_time.csv` 等 | 1 | `TIME_DUPLICATE` / `TIME_ORDER` / `TIME_GAPS`（单缺口不再重复触发 `TIME_FREQUENCY`） |
+| Excel 多工作表 | `clean_table.xlsx` | 0 | 无 |
+| 温度单位 K 超阈 | `temperature_k.csv` | 1 | `TEMPERATURE_RANGE`（v0.2 起默认 warning） |
+| Tmax < Tmin | `tmax_tmin.csv` | 2 | `TMAX_TMIN_ORDER`（保留 error） |
+| 干净格点 NetCDF | `grid_clean.nc` | 1 | 无失败规则；启用中的 `MISSING_CONSECUTIVE` 对多维格点 `unsupported` → 检查未完成（退出码 1） |
+| 格点多类问题 | `grid_qc_demo.nc` | 2 | `MISSING_FILL_VALUE`, `NEGATIVE_PRECIPITATION`, `PRECIPITATION_RANGE`, `TEMPERATURE_RANGE`, `RELATIVE_HUMIDITY_RANGE`, `TMAX_TMIN_ORDER` |
+| 坐标重复/非单调 | `coordinate_issues.nc` | 2 | `DUPLICATE_COORDINATES`, `COORDINATE_MONOTONICITY` |
+| 非标准日历（360_day） | `nonstandard_calendar.nc` | 1 | 无失败规则；7 条时间规则 `unsupported` → 检查未完成（退出码 1） |
+| **统计演示（v0.2）** | `statistical_demo.csv` | 1 | `IQR_OUTLIER`, `ROLLING_MAD_OUTLIER`, `CONSTANT_VALUE_RUN`, `RATE_OF_CHANGE` |
+| **站点邻域演示（v0.2）** | `site_spatial_demo.csv` | 1 | `SITE_NEIGHBOR_CONSISTENCY` |
+| **格点空间演示（v0.2）** | `grid_spatial_demo.nc` | 1 | `GRID_SPATIAL_CONSISTENCY` |
+| **多变量演示（v0.2）** | `multivariate_demo.csv` | 1 | `MULTIVARIATE_CONSISTENCY` |
+
+## 支持的数据格式
+
+| 格式 | 状态 | 读取方式 | 分块 / 惰性 IO | 说明 |
+|---|---|---|---|---|
+| CSV / TSV | 完整支持 | pandas | 是（`read.table_chunk_size` 分块读入后合并；规则按 `table_block_rows` 分块扫描） | 编码自动识别与覆盖；空串/pandas 默认缺测标记读取为 NaN |
+| Excel `.xlsx/.xlsm` | 完整支持 | openpyxl（pandas） | 否 | 整表读入内存；超大表建议 CSV/TSV；`.xls` 仅提示未支持 |
+| NetCDF `.nc/.nc4/.cdf` | 完整支持 | xarray（`mask_and_scale=False`） | 是（惰性打开、逐变量分块；新增格点规则按时间切片 `isel` 加载单个 2-D 切片） | 识别 CF 时间、缺测属性、scale/offset、一维经纬度坐标；非标准日历时间规则 `unsupported` |
+| GRIB/GRIB2、HDF5、Zarr、GeoTIFF、Shapefile、GeoPackage、Parquet | **仅预留接口，未实现读取** | — | — | 友好中文提示、退出码 3，不崩溃 |
+
+## 配置一览
+
+配置为可选 JSON（`config_version: "1.0"`）；不提供配置时只执行不依赖语义/单位/专业参数的检查。完整字段、单位、时间语法及每条新规则的参数见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md) 与 [docs/QC_RULES.md](docs/QC_RULES.md)。
+
+```json
+{
+  "config_version": "1.0",
+  "time": {"variable": "time", "expected_frequency": "1h", "tolerance": "5min", "order": "ascending"},
+  "variables": [
+    {"name": "temp_c", "semantic": "temperature", "unit": "degC"},
+    {"name": "station_id", "semantic": "station_id", "role": "station"}
+  ],
+  "rules": {
+    "IQR_OUTLIER": {"enabled": true, "params": {"method": "iqr", "iqr_factor": 1.5, "min_samples": 30}},
+    "ROLLING_MAD_OUTLIER": {"enabled": true, "params": {"window": 7, "min_valid": 3, "threshold": 3.5}},
+    "RATE_OF_CHANGE": {"enabled": true, "params": {
+      "thresholds": {"temp_c": {"max_rate": 10.0, "rate_unit": "degC/h", "source": "须填写真实阈值来源"}}
+    }},
+    "SITE_NEIGHBOR_CONSISTENCY": {"enabled": true, "params": {"max_distance_km": 80.0, "min_valid_neighbors": 3}},
+    "GRID_SPATIAL_CONSISTENCY": {"enabled": true, "params": {"window": 3, "min_valid_neighbors": 3}},
+    "MULTIVARIATE_CONSISTENCY": {"enabled": true, "params": {"checks": [
+      {"type": "dewpoint_le_temperature", "dewpoint": "td", "temperature": "t2m",
+       "tolerance": 0.5, "tolerance_unit": "degC"}
+    ]}}
+  }
+}
+```
+
+要点：
+- `rules.<RULE_ID>` 可设 `enabled`、`severity`、`params`；未知规则 ID 或未知参数直接报配置错误（退出码 3）。
+- 统计 / 站点空间 / 格点空间 / 多变量一致性类别禁止 `severity: "error"`（配置阶段报错）；默认为 `warning`。
+- 可直接参考 8 份示例配置：`sample_config.json`、`excel_config.json`、`daily_table_config.json`、`grid_config.json`、`statistical_config.json`、`site_spatial_config.json`、`grid_spatial_config.json`、`multivariate_config.json`。
+
+## 规则概览（33 条）
+
+**第一轮四类，26 条默认启用（保留兼容）**
+- **structure（8）**：`FILE_READABLE`、`REQUIRED_FIELDS_PRESENT`、`DIMENSIONS_NON_EMPTY`、`DUPLICATE_COORDINATES`、`COORDINATE_MONOTONICITY`、`DIMENSION_COORDINATE_MATCH`、`METADATA_COMPLETENESS`、`DTYPE_COMPATIBILITY`
+- **time（6）**：`TIME_PARSEABLE`、`TIME_DUPLICATE`、`TIME_ORDER`、`TIME_GAPS`、`TIME_FREQUENCY`、`TIME_STEP`
+  - v0.2 职责：`TIME_GAPS` 定位缺口；`TIME_STEP` 识别非整数倍步长/月锚点；`TIME_FREQUENCY` 用整体间隔分布检测系统性频率偏差（单缺口/单步长不重复报警）。
+- **missing（5）**：`MISSING_NAN`、`MISSING_FILL_VALUE`、`MISSING_USER_CODES`、`MISSING_INFINITY`、`MISSING_CONSECUTIVE`
+- **physical（7）**：`NEGATIVE_PRECIPITATION`、`PRECIPITATION_RANGE`、`TEMPERATURE_RANGE`、`RELATIVE_HUMIDITY_RANGE`、`LATITUDE_RANGE`、`LONGITUDE_RANGE`、`TMAX_TMIN_ORDER`
+  - v0.2 默认严重程度：仅 `PRECIPITATION_RANGE` / `TEMPERATURE_RANGE` / `RELATIVE_HUMIDITY_RANGE` 改为 `warning`；其余保持 `error`。
+
+**第二轮新增/实现，7 条默认停用、必须显式启用的高级规则（全部默认 `warning`）**
+- **statistical（4）**：`IQR_OUTLIER`（`method: iqr|mad`，按站点/像元/月份/季节分组，最小样本数，记录 Q1/Q3/IQR/边界/median/MAD；格点按空间分块逐像元）、`ROLLING_MAD_OUTLIER`（局部中位数/MAD，默认排除自身，不跨时间缺口，边界不足跳过）、`CONSTANT_VALUE_RUN`（连续相同/容差内近恒定段，忽略零值降水）、`RATE_OF_CHANGE`（按实际时间间隔计算，支持单位换算与阈值 source，缺口单独跳过不计算变化率）
+- **spatial_site（1）**：`SITE_NEIGHBOR_CONSISTENCY`（仅站点表；Haversine 大圆距离；必须配置 `max_distance_km`；同变量同时刻/容差匹配；邻域中位数/MAD；站址变化不合并；支持区域列与海拔差限制）
+- **spatial_grid（1）**：`GRID_SPATIAL_CONSISTENCY`（仅规则一维经纬度格点 NetCDF；逐时间切片加载 2-D 场；奇数方形窗口默认排除中心；边界裁剪；缺测掩膜；可选 mask 变量同类比较；曲线/旋转/投影网格 `unsupported`）
+- **consistency（1）**：`MULTIVARIATE_CONSISTENCY`（显式 `checks` 配置：露点≤气温、Tmin≤Tmean≤Tmax（不重复 Tmax/Tmin 二元检查）、风速=√(u²+v²)；要求已确认语义/单位、维度完全一致不自动转置、共同有效掩码；Tmean 验证共享时间轴、日尺度与一致 `time_representation`）
+
+每条规则的适用范围、前置条件、默认参数、算法、阈值来源、输出字段、严重程度与局限见 [docs/QC_RULES.md](docs/QC_RULES.md)；运行时 `python -m hydromet_qc rules --json` 可查看机器可读定义。
+
+## 报告结构
+
+JSON 报告顶层字段（`schema_version` 仍为 `"1.0"`，保持向后兼容）：
+
+`dataset`、`execution`、`checks_performed`、`checks_not_performed`、`summary`、`findings`、`pending_confirmation`、`source_modified`、`limitations`，以及扩展字段 `integrity`、`variable_summaries`、`analysis_impact`、`disabled_rules`、`rule_results`。
+
+- `summary` 两组计数互不混用：规则执行状态 `passed/failed/skipped/rule_errors` 与 findings 严重程度 `error/warning/info`。
+- `integrity` 含 `sha256_before/after/match`、`size_bytes_before/after/match`、`mtime_ns_before/after/match`、`changed_fields`、`read_only_access`、`comparison_scope`、`source_modified`。
+- 每条 finding 包含规则/严重程度/文件/变量/时间/位置/原始值/单位/原因/建议/`details`；新规则的 `details` 提供服务端完整统计量、邻居/窗口/索引、单位换算与参数。
+- 报告为严格 JSON（无 NaN/Infinity 字面量），临时文件 + `os.replace` 原子写入。
+- 终端摘要含数据集、规则统计、每条规则状态与跳过原因、findings 定位、待确认事项、分析影响与限制。
+
+## 测试
+
+```bat
+python -m pytest
+```
+
+测试全部基于程序生成的合成小样本，覆盖原有 94 项 + v0.2 新增：统计（正常/异常/边界、MAD=0、样本不足、站点不混合、月份分组、格点逐像元、滑动窗口局部突变、连续恒定值、零值降水不误报、变化率单位换算与时间缺口）、站点空间（正常/单站偏离/邻居不足/超出距离/经纬度缺失/重复时间/错时/单位待确认/站址变化/区域与海拔过滤/时间容差）、格点空间（平滑梯度/孤立异常/边界/缺测/邻居不足/曲线与投影坐标/分块按切片加载/mask 同类比较）、多变量（露点、Tmean、风速分量、单位转换、维度不匹配、时间/日尺度定义、共同缺测掩码、未确认语义不执行）、核心修复（默认严重程度、禁止 error 配置、mtime 单独变化、退出码 0/1/2）。本轮交付环境（Windows、Python 3.12.6）实测：**128 passed**（`python -m pytest -o addopts="" -q`）。
+
+## 已知限制（v0.2.0）
+
+- 多维格点变量的逐像元 `ROLLING_MAD_OUTLIER` / `CONSTANT_VALUE_RUN` / `RATE_OF_CHANGE` 尚未实现（这些规则对多维网格变量返回 `unsupported`）；`IQR_OUTLIER` 与 `GRID_SPATIAL_CONSISTENCY` 已支持格点逐时间/像元处理。
+- `GRID_SPATIAL_CONSISTENCY` 仅支持规则一维经纬度格点；二维曲线网格、旋转网格、投影坐标、非等间距坐标返回 `unsupported`；不区分陆海/区域时，地形过渡区、锋面、海岸带与强降水空间中心可能触发提示；可配置 `mask_variable` 做同类比较。
+- `SITE_NEIGHBOR_CONSISTENCY` 仅支持固定站址的站点表；站点坐标随时间变化标记 `pending_confirmation` 并排除，不合并历史坐标；不控制未提供的海拔/区域变量；仅比较同一变量的站点观测，不能弥补地形、海拔、气候区与局地天气造成的合理空间差异。
+- `MULTIVARIATE_CONSISTENCY` 仅支持已配置的三类关系；含额外维度（如高度层）的格点变量、维度顺序/形状不一致、时间定义不确定时跳过（不自动转置或重排）；Tmean 关系若生产者未提供日界/统计时段元数据，共享时间轴与日尺度仍是结构前提而非完整语义保证，需要用户确认同一日界与统计窗口。
+- `RATE_OF_CHANGE`、`SITE_NEIGHBOR_CONSISTENCY`、`MULTIVARIATE_CONSISTENCY` 所需专业配置（阈值/最大距离/变量映射）缺失时保持 `pending_confirmation`，不会自行套用通用标准；所有统计/空间/一致性规则需显式启用。
+- 多维格点连续缺测段尚未实现（`MISSING_CONSECUTIVE` 对多维格点 `unsupported`，会使默认配置的干净多维格点示例退出码为 1，表示检查未完成而非存在异常）。
+- 仅支持 CSV、TSV、Excel（.xlsx/.xlsm）、NetCDF；其他格式仅预留接口。无自动修复、无副本管理、无可视化、无 GIS 几何/CRS 深度校验。
+- 表格与 NetCDF 的处理/内存策略见 `parameters_used`：IQR 格点按 `block_elements` 空间分块；格点空间规则逐时间切片加载 2-D 场（从不整体加载 3-D/4-D 变量），但计算量随格点数×时间线性增长，findings 受 `output.max_findings_per_rule` 限制；引擎在计算 `variable_summaries` 时仍会以受 `read.netcdf_block_elements` 限制的分块读取变量。
+- NetCDF 非标准日历（如 360_day）时间规则 `unsupported`；不自动转换日历。未知 `source`/`product_version` 保持 `unknown`/`null`；示例阈值和参数是**演示占位**。
+
+## 需要用户审核或确认的专业问题
+
+工具把以下问题写入 `pending_confirmation`，不阻塞其他可完成检查：
+
+1. **变量语义与单位**：推断的语义/单位只是候选；多变量/空间/变化率检查需要显式确认语义与单位。尤其是多变量变量映射、Tmean 语义（`temperature`）与 Tmax/Tmin 角色。
+2. **物理筛选阈值及来源**：降水/温度/湿度阈值依赖区域、海拔、季节与时间尺度；示例占位值必须替换，并填写可审计 `source`。
+3. **统计参数与分组策略**：`iqr_factor`、`mad_threshold`、`min_samples`、`group_by`（月份/季节）、滑动窗口长度/最小邻居数等属于检测参数而非气象水文通用物理标准，需要按研究目标确认。
+4. **变化率阈值与速率单位**：`RATE_OF_CHANGE.thresholds` 必须同时提供 `max_rate`、`rate_unit`、`source`；没有通用变化率阈值。
+5. **站点邻域最大距离与邻域规则**：`max_distance_km` 必须显式配置（示例 80 km 仅演示）；最大邻居数、最小有效邻居数、`time_tolerance`、是否使用区域/海拔过滤需要按站网与地形确认。仅凭距离无法消除地形、海拔、气候区与局地天气差异。
+6. **格点空间窗口与掩膜**：窗口大小、最小有效邻居数、阈值、是否提供 `mask_variable`（陆海/区域分类）需要确认；边界、锋面、地形过渡区、强降水中心不直接判错。
+7. **Tmean 的日界与统计时段**：需确认 Tmin/Tmean/Tmax 对应同一天界、相同聚合窗口与空间位置；`time_representation` 若不一致或仅部分变量声明会 `pending_confirmation`，元数据均缺失时仅验证共享维度/时间轴与日尺度，仍需业务确认。
+8. **预期时间频率与容差**：未指定时 `TIME_GAPS`/`TIME_FREQUENCY`/`TIME_STEP` 保持 `pending_confirmation`；单缺口归属、系统性频率偏差与月锚点解释需结合采样设计确认。
+9. **经度约定、多 Tmax/Tmin 配对**：同第一轮；存在多个候选时请显式配置。
+
+## 第三轮最值得开发的内容
+
+1. 多维格点逐像元的滑动 MAD、连续恒定段与变化率（空间分块 + 时间切片策略），以及 `MISSING_CONSECUTIVE` 的逐像元实现，使默认配置下干净格点也可完整通过。
+2. 更丰富的多变量一致性（如降水—湿度—辐射/云量、辐射平衡约束）与可配置时间聚合对齐器（显式日界/统计窗口验证）。
+3. 站点邻域方案扩展：站址迁址分段、海拔/区域/气候区协变量、空间回归残差与邻域距离权重；格点 mask/区域分类的更多配置。
+4. GRIB2/HDF5/Zarr 读取器（统一惰性接口）、GIS 几何/CRS 深度校验、QC 可视化，以及面向 HydroMet Agent 的工具调用封装。
+5. 在独立、可审计且经用户显式授权的模块中设计修复/副本管理，与当前只读 QC 引擎保持隔离。
+
+更详细的架构、数据模型和扩展方式见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)，规则细节见 [docs/QC_RULES.md](docs/QC_RULES.md)，完整使用说明见 [docs/USER_GUIDE.md](docs/USER_GUIDE.md)。
